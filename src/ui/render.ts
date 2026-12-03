@@ -35,9 +35,9 @@ const KUMAMOTO_PREFECTURE_BOUNDS: [[number, number], [number, number]] = [
   [32.08, 129.84],
   [33.37, 131.32],
 ]
-const LEAFLET_TILE_URL = 'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png'
+const LEAFLET_TILE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png'
 const LEAFLET_ATTRIBUTION =
-  '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>'
+  '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
 
 function buildOperatorThemeVars(agencyId: string): string {
   const theme = isTransitOperatorId(agencyId)
@@ -411,7 +411,6 @@ function initializeCandidateMap(params: {
   leaflet
     .tileLayer(LEAFLET_TILE_URL, {
       attribution: LEAFLET_ATTRIBUTION,
-      subdomains: 'abcd',
       maxZoom: 19,
     })
     .addTo(map)
