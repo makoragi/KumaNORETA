@@ -8,22 +8,17 @@ const STOP_ALIGNMENT_RANGE_METERS = 120
 
 type Point = { x: number; y: number }
 
-type VehicleStopContext =
-  | {
-      kind: 'segment'
-      previousStop: Stop
-      nextStop: Stop
-      previousStopIndex: number
-      nextStopIndex: number
-      distanceMeters: number
-      progress: number
-    }
-  | {
-      kind: 'stop'
-      stop: Stop
-      stopIndex: number
-      distanceMeters: number
-    }
+type VehicleStopContext = {
+  range: VehicleStopRange
+  distanceMeters: number
+}
+
+type VehicleStopRange = {
+  stop: Stop
+  stopIndex: number
+  previousStop?: Stop
+  status: NonNullable<VehiclePosition['currentStatus']>
+}
 
 const toRadians = (degree: number) => (degree * Math.PI) / 180
 
@@ -37,26 +32,30 @@ function toPoint(latitude: number, longitude: number, originLatitude: number): P
   }
 }
 
-function projectPointOntoSegment(point: Point, start: Point, end: Point) {
+export function projectOntoStopSegment(point: Pick<Coordinates, 'latitude' | 'longitude'>, from: Stop, to: Stop) {
+  const { latitude } = point
+  const start = toPoint(from.latitude, from.longitude, latitude)
+  const end = toPoint(to.latitude, to.longitude, latitude)
+  const projectedPoint = toPoint(point.latitude, point.longitude, latitude)
   const segmentX = end.x - start.x
   const segmentY = end.y - start.y
   const segmentLengthSquared = segmentX ** 2 + segmentY ** 2
 
   if (segmentLengthSquared === 0) {
     return {
-      distance: Math.hypot(point.x - start.x, point.y - start.y),
+      distance: Math.hypot(projectedPoint.x - start.x, projectedPoint.y - start.y),
       progress: 0,
     }
   }
 
   const rawProgress =
-    ((point.x - start.x) * segmentX + (point.y - start.y) * segmentY) / segmentLengthSquared
+    ((projectedPoint.x - start.x) * segmentX + (projectedPoint.y - start.y) * segmentY) / segmentLengthSquared
   const progress = Math.min(1, Math.max(0, rawProgress))
   const projectedX = start.x + segmentX * progress
   const projectedY = start.y + segmentY * progress
 
   return {
-    distance: Math.hypot(point.x - projectedX, point.y - projectedY),
+    distance: Math.hypot(projectedPoint.x - projectedX, projectedPoint.y - projectedY),
     progress,
   }
 }
@@ -80,34 +79,39 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value))
 }
 
-function indexTripStops(trip: Trip, stops: Stop[]) {
-  const stopsById = new Map(stops.map((stop) => [stop.id, stop]))
+function findTripStopIndex(trip: Trip, vehicle: VehiclePosition) {
+  const { currentStopId, currentStopSequence } = vehicle
+  if (currentStopSequence !== undefined && trip.stopTimes?.length) {
+    const index = trip.stopTimes.findIndex((stopTime) => stopTime.stopSequence === currentStopSequence)
+    const stopTime = trip.stopTimes[index]
+    if (!stopTime || trip.stopIds[index] !== stopTime.stopId) return -1
+    if (currentStopId && currentStopId !== stopTime.stopId) return -1
+    return index
+  }
 
-  return trip.stopIds
-    .map((stopId, index) => ({
-      stop: stopsById.get(stopId),
-      index,
-    }))
-    .filter((entry): entry is { stop: Stop; index: number } => entry.stop !== undefined)
+  if (!currentStopId) return -1
+  const index = trip.stopIds.indexOf(currentStopId)
+  return index === trip.stopIds.lastIndexOf(currentStopId) ? index : -1
 }
 
-function findTripStopIndex(trip: Trip, stopId?: string, stopSequence?: number) {
-  if (stopId) {
-    const stopIdIndex = trip.stopIds.indexOf(stopId)
-    if (stopIdIndex >= 0) return stopIdIndex
-  }
+export function resolveVehicleStopRange(
+  vehicle: VehiclePosition,
+  trip: Trip,
+  stops: Stop[],
+): VehicleStopRange | undefined {
+  const stopIndex = findTripStopIndex(trip, vehicle)
+  if (stopIndex < 0) return undefined
 
-  if (stopSequence !== undefined) {
-    const sequenceIndex = trip.stopTimes?.findIndex((stopTime) => stopTime.stopSequence === stopSequence) ?? -1
-    if (sequenceIndex >= 0) return sequenceIndex
+  const stop = stops.find((entry) => entry.id === trip.stopIds[stopIndex])
+  if (!stop) return undefined
 
-    const fallbackIndex = stopSequence - 1
-    if (fallbackIndex >= 0 && fallbackIndex < trip.stopIds.length) {
-      return fallbackIndex
-    }
-  }
+  // GTFS-RT ignores current_status when current_stop_sequence is absent.
+  const status = (vehicle.currentStopSequence === undefined ? undefined : vehicle.currentStatus) ?? 'in-transit-to'
+  if (status === 'stopped-at' || stopIndex === 0) return { stop, stopIndex, status }
 
-  return -1
+  const previousStop = stops.find((entry) => entry.id === trip.stopIds[stopIndex - 1])
+  if (!previousStop) return undefined
+  return { stop, stopIndex, previousStop, status }
 }
 
 function resolveVehicleStopContext(
@@ -116,58 +120,22 @@ function resolveVehicleStopContext(
   trip: Trip,
   stops: Stop[],
 ): VehicleStopContext | undefined {
-  const stopIndex = findTripStopIndex(trip, vehicle.currentStopId, vehicle.currentStopSequence)
-  if (stopIndex < 0) return undefined
+  const range = resolveVehicleStopRange(vehicle, trip, stops)
+  if (!range) return undefined
 
-  const tripStops = indexTripStops(trip, stops)
-  const currentEntry = tripStops.find((entry) => entry.index === stopIndex)
-  if (!currentEntry) return undefined
-
-  const status = vehicle.currentStatus ?? 'in-transit-to'
-  if (status === 'stopped-at' || status === 'incoming-at') {
-    return {
-      kind: 'stop',
-      stop: currentEntry.stop,
-      stopIndex,
-      distanceMeters: distanceMeters(position, currentEntry.stop),
-    }
-  }
-
-  const previousEntry = tripStops.find((entry) => entry.index === stopIndex - 1)
-  if (!previousEntry) {
-    return {
-      kind: 'stop',
-      stop: currentEntry.stop,
-      stopIndex,
-      distanceMeters: distanceMeters(position, currentEntry.stop),
-    }
-  }
-
-  const referenceLatitude = position.latitude
-  const riderPoint = toPoint(position.latitude, position.longitude, referenceLatitude)
-  const previousPoint = toPoint(previousEntry.stop.latitude, previousEntry.stop.longitude, referenceLatitude)
-  const nextPoint = toPoint(currentEntry.stop.latitude, currentEntry.stop.longitude, referenceLatitude)
-  const projection = projectPointOntoSegment(riderPoint, previousPoint, nextPoint)
-
-  return {
-    kind: 'segment',
-    previousStop: previousEntry.stop,
-    nextStop: currentEntry.stop,
-    previousStopIndex: previousEntry.index,
-    nextStopIndex: currentEntry.index,
-    distanceMeters: projection.distance,
-    progress: projection.progress,
-  }
+  const distance = range.previousStop
+    ? projectOntoStopSegment(position, range.previousStop, range.stop).distance
+    : distanceMeters(position, range.stop)
+  return { range, distanceMeters: distance }
 }
 
 function buildSegmentReason(context: VehicleStopContext | undefined) {
   if (!context) return 'GTFS-RT の停留所進捗は未使用'
 
-  if (context.kind === 'stop') {
-    return `GTFS-RT 上は「${context.stop.name}」付近`
-  }
+  const { previousStop, stop } = context.range
+  if (!previousStop) return `GTFS-RT 上は「${stop.name}」付近`
 
-  return `GTFS-RT 上は「${context.previousStop.name} → ${context.nextStop.name}」の区間`
+  return `GTFS-RT 上は「${previousStop.name} → ${stop.name}」の区間`
 }
 
 function calculateCandidateScore(
@@ -182,7 +150,7 @@ function calculateCandidateScore(
   const vehicleAgeSeconds = Math.max(0, (Date.now() - timestamp.getTime()) / 1_000)
   const freshnessScore = clamp(1 - vehicleAgeSeconds / 180, 0.2, 1)
   const segmentAlignmentScore = stopContext
-    ? stopContext.kind === 'segment'
+    ? stopContext.range.previousStop
       ? clamp(1 - stopContext.distanceMeters / (SEGMENT_ALIGNMENT_RANGE_METERS + accuracyMeters), 0, 1)
       : clamp(1 - stopContext.distanceMeters / (STOP_ALIGNMENT_RANGE_METERS + accuracyMeters), 0, 1)
     : 0.5

@@ -157,6 +157,8 @@ function renderCurrentSegment(progress?: TripProgress): string {
   switch (progress.state) {
     case 'single-stop-trip':
       return `${progress.nextStop?.name ?? '終点'}のみの便です`
+    case 'at-stop':
+      return `${progress.nextStop?.name ?? '停留所'}に停車中です`
     case 'at-final-stop':
       return `${progress.nextStop?.name ?? '終点'}に到着済みです`
     case 'before-first-stop':

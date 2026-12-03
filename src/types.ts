@@ -126,7 +126,7 @@ export type EtaResult = {
 }
 
 export type TripProgress = {
-  state: 'before-first-stop' | 'between-stops' | 'at-final-stop' | 'single-stop-trip'
+  state: 'before-first-stop' | 'between-stops' | 'at-stop' | 'at-final-stop' | 'single-stop-trip'
   previousStop?: Stop
   nextStop?: Stop
   previousStopIndex: number

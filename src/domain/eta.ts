@@ -1,55 +1,12 @@
-import { distanceMeters } from './busEstimator'
-import type { BusCandidate, EtaResult, Stop, TripProgress, TripStopTime } from '../types'
+import { distanceMeters, projectOntoStopSegment, resolveVehicleStopRange } from './busEstimator'
+import type { BusCandidate, EtaResult, Stop, TripProgress } from '../types'
 
 const BUS_SPEED_METERS_PER_MINUTE = 250
 const DWELL_MINUTES_PER_STOP = 0.75
 
-type Point = { x: number; y: number }
-
-function toPoint(latitude: number, longitude: number, originLatitude: number): Point {
-  const metersPerLat = 111_320
-  const metersPerLon = 111_320 * Math.cos((originLatitude * Math.PI) / 180)
-
-  return {
-    x: longitude * metersPerLon,
-    y: latitude * metersPerLat,
-  }
-}
-
-function projectPointOntoSegment(point: Point, start: Point, end: Point) {
-  const segmentX = end.x - start.x
-  const segmentY = end.y - start.y
-  const segmentLengthSquared = segmentX ** 2 + segmentY ** 2
-
-  if (segmentLengthSquared === 0) {
-    return {
-      distance: Math.hypot(point.x - start.x, point.y - start.y),
-      progress: 0,
-    }
-  }
-
-  const rawProgress =
-    ((point.x - start.x) * segmentX + (point.y - start.y) * segmentY) / segmentLengthSquared
-  const progress = Math.min(1, Math.max(0, rawProgress))
-  const projectedX = start.x + segmentX * progress
-  const projectedY = start.y + segmentY * progress
-
-  return {
-    distance: Math.hypot(point.x - projectedX, point.y - projectedY),
-    progress,
-  }
-}
-
-function resolveTripStops(candidate: BusCandidate, stops: Stop[]): Stop[] {
+function resolveTripStops(candidate: BusCandidate, stops: Stop[]) {
   const stopsById = new Map(stops.map((stop) => [stop.id, stop]))
-
-  return candidate.trip.stopIds
-    .map((stopId) => stopsById.get(stopId))
-    .filter((stop): stop is Stop => stop !== undefined)
-}
-
-function resolveScheduledStopTime(candidate: BusCandidate, stopId: string): TripStopTime | undefined {
-  return candidate.trip.stopTimes?.find((stopTime) => stopTime.stopId === stopId)
+  return candidate.trip.stopIds.map((stopId) => stopsById.get(stopId))
 }
 
 function parseGtfsTimeToDate(time: string, referenceDate: Date): Date | undefined {
@@ -77,71 +34,81 @@ function parseGtfsTimeToDate(time: string, referenceDate: Date): Date | undefine
 
 export function estimateTripProgress(candidate: BusCandidate, stops: Stop[]): TripProgress | undefined {
   const tripStops = resolveTripStops(candidate, stops)
+    .map((stop, index) => ({ stop, index }))
+    .filter((entry): entry is { stop: Stop; index: number } => entry.stop !== undefined)
   if (tripStops.length === 0) return undefined
 
-  if (tripStops.length === 1) {
+  const range = resolveVehicleStopRange(candidate.vehicle, candidate.trip, stops)
+  if (range?.previousStop) {
+    const progress = projectOntoStopSegment(candidate.vehicle, range.previousStop, range.stop).progress
+    return buildSegmentProgress(range.previousStop, range.stop, range.stopIndex - 1, range.stopIndex, progress)
+  }
+
+  if (range || tripStops.length === 1) {
+    const stop = range?.stop ?? tripStops[0].stop
+    const index = range?.stopIndex ?? tripStops[0].index
+    const isBeforeFirst = range && range.status !== 'stopped-at'
+    const state = tripStops.length === 1
+      ? 'single-stop-trip'
+      : isBeforeFirst
+        ? 'before-first-stop'
+        : index === candidate.trip.stopIds.length - 1
+          ? 'at-final-stop'
+          : 'at-stop'
+
     return {
-      state: 'single-stop-trip',
-      previousStop: tripStops[0],
-      nextStop: tripStops[0],
-      previousStopIndex: 0,
-      nextStopIndex: 0,
-      segmentProgress: 1,
+      state,
+      previousStop: stop,
+      nextStop: stop,
+      previousStopIndex: index,
+      nextStopIndex: index,
+      segmentProgress: state === 'before-first-stop' ? 0 : 1,
       distanceFromPreviousStopMeters: 0,
-      distanceToNextStopMeters: 0,
+      distanceToNextStopMeters: state === 'before-first-stop' ? distanceMeters(candidate.vehicle, stop) : 0,
     }
   }
 
-  const referenceLatitude = candidate.vehicle.latitude
-  const vehiclePoint = toPoint(candidate.vehicle.latitude, candidate.vehicle.longitude, referenceLatitude)
-
-  let bestSegment:
-    | {
-        index: number
-        distance: number
-        progress: number
-        segmentLengthMeters: number
-      }
-    | undefined
-
+  let bestSegment: { index: number; distance: number; progress: number } | undefined
   for (let index = 0; index < tripStops.length - 1; index += 1) {
-    const previousStop = tripStops[index]
-    const nextStop = tripStops[index + 1]
-    const previousPoint = toPoint(previousStop.latitude, previousStop.longitude, referenceLatitude)
-    const nextPoint = toPoint(nextStop.latitude, nextStop.longitude, referenceLatitude)
-    const projection = projectPointOntoSegment(vehiclePoint, previousPoint, nextPoint)
-    const segmentLengthMeters = distanceMeters(previousStop, nextStop)
-
+    const projection = projectOntoStopSegment(candidate.vehicle, tripStops[index].stop, tripStops[index + 1].stop)
     if (!bestSegment || projection.distance < bestSegment.distance) {
-      bestSegment = {
-        index,
-        distance: projection.distance,
-        progress: projection.progress,
-        segmentLengthMeters,
-      }
+      bestSegment = { index, ...projection }
     }
   }
 
   if (!bestSegment) return undefined
 
-  const previousStop = tripStops[bestSegment.index]
-  const nextStop = tripStops[bestSegment.index + 1]
-  const distanceFromPreviousStopMeters = bestSegment.segmentLengthMeters * bestSegment.progress
-  const distanceToNextStopMeters = bestSegment.segmentLengthMeters - distanceFromPreviousStopMeters
-  const isAtFinalStop =
+  const previous = tripStops[bestSegment.index]
+  const next = tripStops[bestSegment.index + 1]
+  const result = buildSegmentProgress(previous.stop, next.stop, previous.index, next.index, bestSegment.progress)
+  if (
     bestSegment.index === tripStops.length - 2 &&
     bestSegment.progress >= 0.97 &&
-    distanceMeters(candidate.vehicle, nextStop) <= 80
+    distanceMeters(candidate.vehicle, next.stop) <= 80
+  ) {
+    result.state = 'at-final-stop'
+  }
+  return result
+}
 
+function buildSegmentProgress(
+  previousStop: Stop,
+  nextStop: Stop,
+  previousStopIndex: number,
+  nextStopIndex: number,
+  segmentProgress: number,
+): TripProgress {
+  const segmentLengthMeters = distanceMeters(previousStop, nextStop)
+  const distanceFromPreviousStopMeters = segmentLengthMeters * segmentProgress
   return {
-    state: isAtFinalStop ? 'at-final-stop' : 'between-stops',
+    state: 'between-stops',
     previousStop,
     nextStop,
-    previousStopIndex: bestSegment.index,
-    nextStopIndex: bestSegment.index + 1,
-    segmentProgress: bestSegment.progress,
+    previousStopIndex,
+    nextStopIndex,
+    segmentProgress,
     distanceFromPreviousStopMeters,
-    distanceToNextStopMeters,
+    distanceToNextStopMeters: segmentLengthMeters - distanceFromPreviousStopMeters,
   }
 }
 
@@ -152,15 +119,15 @@ export function calculateEta(
   tripProgress?: TripProgress,
 ): EtaResult | undefined {
   const stop = stops.find((item) => item.id === destinationStopId)
-  const destinationStopIndex = candidate.trip.stopIds.indexOf(destinationStopId)
-  if (!stop || destinationStopIndex < 0) return undefined
+  if (!stop) return undefined
 
   const progress = tripProgress ?? estimateTripProgress(candidate, stops)
   if (!progress) return undefined
 
   const tripStops = resolveTripStops(candidate, stops)
-  const currentIndex = progress.state === 'at-final-stop' ? progress.previousStopIndex : progress.nextStopIndex
-  if (destinationStopIndex < currentIndex) return undefined
+  const currentIndex = progress.nextStopIndex
+  const destinationStopIndex = candidate.trip.stopIds.indexOf(destinationStopId, currentIndex)
+  if (destinationStopIndex < 0) return undefined
 
   let remainingDistanceMeters = progress.state === 'at-final-stop' ? 0 : progress.distanceToNextStopMeters
 
@@ -176,7 +143,7 @@ export function calculateEta(
     1,
     Math.ceil(remainingDistanceMeters / BUS_SPEED_METERS_PER_MINUTE + remainingStops * DWELL_MINUTES_PER_STOP),
   )
-  const scheduledStopTime = resolveScheduledStopTime(candidate, destinationStopId)
+  const scheduledStopTime = candidate.trip.stopTimes?.[destinationStopIndex]
   const scheduledArrival = scheduledStopTime?.arrivalTime
     ? parseGtfsTimeToDate(scheduledStopTime.arrivalTime, candidate.vehicle.timestamp)
     : undefined

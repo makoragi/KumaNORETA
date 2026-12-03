@@ -122,18 +122,13 @@ async function bootstrap() {
   let latestTripUpdatesStatus: GtfsRtCollectionFetchStatus = isMockVehicleSource ? 'mock' : 'failed'
   let latestVehicleFetchedAt = new Date()
 
-  const buildCandidateStops = (candidate?: BusCandidate): Stop[] =>
+  const buildDestinationStops = (candidate?: BusCandidate, nextStopIndex = 0): Stop[] =>
     candidate
       ? candidate.trip.stopIds
+          .slice(nextStopIndex)
           .map((stopId) => stopsById.get(stopId))
           .filter((stop): stop is Stop => stop !== undefined)
       : []
-
-  const buildDestinationStops = (candidateStops: Stop[], nextStopIndex?: number): Stop[] => {
-    if (candidateStops.length === 0) return []
-    if (nextStopIndex === undefined) return candidateStops
-    return candidateStops.slice(Math.max(0, Math.min(nextStopIndex, candidateStops.length - 1)))
-  }
 
   const renderCurrentState = () => {
     const tripUpdatesByTripId = buildTripUpdatesByTripId(latestTripUpdates)
@@ -169,9 +164,9 @@ async function bootstrap() {
     }
 
     const activeCandidate = selectedTripId ? selectedCandidate : estimatedCandidate
-    const candidateStops = buildCandidateStops(activeCandidate)
     const tripProgress = activeCandidate ? estimateTripProgress(activeCandidate, staticData.stops) : undefined
-    const destinationStops = buildDestinationStops(candidateStops, tripProgress?.nextStopIndex)
+    const candidateStops = buildDestinationStops(activeCandidate)
+    const destinationStops = buildDestinationStops(activeCandidate, tripProgress?.nextStopIndex)
 
     if (!destinationStops.some((stop) => stop.id === selectedDestinationStopId)) {
       selectedDestinationStopId = destinationStops.at(-1)?.id

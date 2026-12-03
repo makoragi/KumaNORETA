@@ -25,7 +25,7 @@ type GtfsRtConfig = {
 
 type ParsedVehiclePosition = {
   bearing?: number
-  currentStatus?: 'incoming-at' | 'stopped-at' | 'in-transit-to'
+  currentStatus?: VehiclePosition['currentStatus']
   currentStopId?: string
   currentStopSequence?: number
   latitude?: number
@@ -432,6 +432,9 @@ function decodeVehiclePositions(buffer: ArrayBuffer): RawVehiclePosition[] {
       latitude: entity.latitude,
       longitude: entity.longitude,
       bearing: entity.bearing,
+      currentStopSequence: entity.currentStopSequence,
+      currentStopId: entity.currentStopId,
+      currentStatus: entity.currentStatus,
       timestamp: new Date((entity.timestamp ?? Math.trunc(Date.now() / 1000)) * 1000),
     })
   }
