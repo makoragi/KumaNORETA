@@ -185,6 +185,11 @@ h1 {
   margin-top: 18px;
 }
 
+.operator-filter {
+  max-width: 360px;
+  margin-top: 18px;
+}
+
 .quick-refresh-bar {
   display: none;
 }

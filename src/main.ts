@@ -1,5 +1,5 @@
 import './style.css'
-import { defaultTransitDatasetId, isTransitOperatorId } from './config/transit'
+import { defaultTransitDatasetId, getTransitDatasetOperators, isTransitOperatorId } from './config/transit'
 import {
   collectBusEstimationDiagnostics,
   findBusCandidateByTripId,
@@ -25,6 +25,7 @@ import type { BusCandidate, BusEstimationDiagnostics, Stop, TripUpdate, VehicleP
 import { renderApp, renderLoadingApp, renderRuntimeError } from './ui/render'
 
 const MAP_NEARBY_RADIUS_METERS = 1_200
+const OPERATOR_FILTER_STORAGE_KEY = 'kumanoreta:operatorFilter'
 const SELECTED_TRIP_STORAGE_KEY = 'kumanoreta:selectedTripId'
 const SELECTED_DESTINATION_STORAGE_KEY = 'kumanoreta:selectedDestinationStopId'
 
@@ -109,6 +110,15 @@ async function bootstrap() {
       : staticData.metadata.datasetId && isTransitOperatorId(staticData.metadata.datasetId)
         ? staticData.metadata.datasetId
         : defaultTransitDatasetId
+  const operatorOptions = activeDatasetId === 'all'
+    ? getTransitDatasetOperators(activeDatasetId).filter(
+        (operator) => staticData.metadata.agencyIds?.includes(operator.id) ?? true,
+      )
+    : []
+  const storedOperatorId = loadPersistedValue(OPERATOR_FILTER_STORAGE_KEY)
+  let operatorFilter = operatorOptions.length > 1
+    ? operatorOptions.find((operator) => operator.id === storedOperatorId)?.id
+    : undefined
   let positionResult = await getCurrentPosition(selectedLocationMode)
   const stopsById = new Map(staticData.stops.map((stop) => [stop.id, stop]))
   const isMockVehicleSource = import.meta.env.VITE_GTFS_RT_USE_MOCK !== 'false'
@@ -122,6 +132,20 @@ async function bootstrap() {
   let latestTripUpdatesStatus: GtfsRtCollectionFetchStatus = isMockVehicleSource ? 'mock' : 'failed'
   let latestVehicleFetchedAt = new Date()
 
+  const clearTripOutsideOperator = () => {
+    if (!operatorFilter || !selectedTripId) return
+    const selectedTrip = staticData.trips.find((trip) => trip.id === selectedTripId)
+    if (selectedTrip?.agencyId === operatorFilter) return
+
+    selectedTripId = undefined
+    selectedCandidate = undefined
+    selectedDestinationStopId = undefined
+    persistValue(SELECTED_TRIP_STORAGE_KEY)
+    persistValue(SELECTED_DESTINATION_STORAGE_KEY)
+  }
+
+  clearTripOutsideOperator()
+
   const buildDestinationStops = (candidate?: BusCandidate, nextStopIndex = 0): Stop[] =>
     candidate
       ? candidate.trip.stopIds
@@ -133,25 +157,31 @@ async function bootstrap() {
   const renderCurrentState = () => {
     const tripUpdatesByTripId = buildTripUpdatesByTripId(latestTripUpdates)
     const position = positionResult.position
-    const nearbyStops = findNearbyStops(position, staticData.stops)
-    const candidates = rankBusCandidates(position, latestVehicles, staticData.trips, staticData.routes, staticData.stops)
+    const vehicles = operatorFilter
+      ? latestVehicles.filter((vehicle) => vehicle.agencyId === operatorFilter)
+      : latestVehicles
+    const nearbyStops = findNearbyStops(
+      position,
+      operatorFilter ? staticData.stops.filter((stop) => stop.agencyId === operatorFilter) : staticData.stops,
+    )
+    const candidates = rankBusCandidates(position, vehicles, staticData.trips, staticData.routes, staticData.stops)
     const mapCandidates = rankNearbyBusCandidates(
       position,
-      latestVehicles,
+      vehicles,
       staticData.trips,
       staticData.routes,
       staticData.stops,
       MAP_NEARBY_RADIUS_METERS,
     )
     const estimatedCandidate = candidates.find((item) => item.isWithinMatchingRange)
-    const rawDiagnostics = collectBusEstimationDiagnostics(position, latestVehicles, staticData.trips, staticData.routes)
+    const rawDiagnostics = collectBusEstimationDiagnostics(position, vehicles, staticData.trips, staticData.routes)
 
     if (selectedTripId) {
       selectedCandidate =
         findBusCandidateByTripId(
           selectedTripId,
           position,
-          latestVehicles,
+          vehicles,
           staticData.trips,
           staticData.routes,
           staticData.stops,
@@ -185,7 +215,7 @@ async function bootstrap() {
       vehicleFetchedAt: latestVehicleFetchedAt,
       vehicleSource: isMockVehicleSource ? 'mock' : 'gtfs-rt',
       note:
-        !isMockVehicleSource && latestVehicles.length > 0 && rawDiagnostics.matchedVehicles === 0
+        !isMockVehicleSource && vehicles.length > 0 && rawDiagnostics.matchedVehicles === 0
           ? 'GTFS-RT の tripId と静的 GTFS の対応が取れない車両が含まれている可能性があります。'
           : undefined,
     }
@@ -203,6 +233,14 @@ async function bootstrap() {
       nearbyStops,
       destinationStops,
       locationDebugOptions,
+      operatorOptions,
+      operatorFilter,
+      onSelectOperator: (operatorId) => {
+        operatorFilter = operatorOptions.find((operator) => operator.id === operatorId)?.id
+        persistValue(OPERATOR_FILTER_STORAGE_KEY, operatorFilter)
+        clearTripOutsideOperator()
+        renderCurrentState()
+      },
       onSelectCandidate: (tripId) => {
         if (selectedTripId === tripId) {
           selectedTripId = undefined
