@@ -1,6 +1,11 @@
 import type { LocationDebugMode, LocationDebugOption, PositionSource } from '../services/gps'
 import type { GtfsRtCollectionFetchStatus } from '../services/gtfsRt'
-import { getTransitOperatorTheme, isTransitOperatorId } from '../config/transit'
+import {
+  getTransitOperatorTheme,
+  isTransitOperatorId,
+  type TransitOperator,
+  type TransitOperatorId,
+} from '../config/transit'
 import type {
   BusCandidate,
   BusEstimationDiagnostics,
@@ -590,6 +595,9 @@ export function renderApp(params: {
   nearbyStops: NearbyStop[]
   destinationStops: Stop[]
   locationDebugOptions: LocationDebugOption[]
+  operatorOptions: TransitOperator[]
+  operatorFilter?: TransitOperatorId
+  onSelectOperator: (operatorId: string) => void
   onRefreshLocation: () => void | Promise<void>
   onSelectCandidate: (tripId: string) => void
   onSelectDestination: (stopId: string) => void
@@ -616,6 +624,9 @@ export function renderApp(params: {
     nearbyStops,
     destinationStops,
     locationDebugOptions,
+    operatorOptions,
+    operatorFilter,
+    onSelectOperator,
     onRefreshLocation,
     onSelectCandidate,
     onSelectDestination,
@@ -631,7 +642,9 @@ export function renderApp(params: {
 
   const emptyState =
     diagnostics.totalVehicles === 0
-      ? '車両データを取得できていません。通信状況かプロキシ設定を確認してください。'
+      ? operatorFilter
+        ? '選んだバス会社の車両情報がありません。更新するか、バス会社の選択を変更してください。'
+        : '車両データを取得できていません。通信状況かプロキシ設定を確認してください。'
       : diagnostics.matchedVehicles === 0
         ? '現在地の近くで一致する候補バスが見つかりませんでした。'
         : '候補バスはありますが、乗車中と判断できる車両はありませんでした。'
@@ -688,6 +701,21 @@ export function renderApp(params: {
           ブラウザを再読み込みせんでも、ここから GPS とバス候補をまとめて更新できます。
         </p>
       </section>
+
+      ${
+        operatorOptions.length > 1
+          ? `
+            <div class="operator-filter">
+              <label for="operator-filter">バス会社で絞り込む</label>
+              <select class="status-select" id="operator-filter">
+                <option value="">すべてのバス会社</option>
+                ${operatorOptions
+                  .map((operator) => `<option value="${operator.id}" ${operatorFilter === operator.id ? 'selected' : ''}>${operator.agencyName}</option>`)
+                  .join('')}
+              </select>
+            </div>`
+          : ''
+      }
 
       <section class="priority-grid">
         ${
@@ -919,6 +947,12 @@ export function renderApp(params: {
 
   root.querySelector<HTMLButtonElement>('#refresh-data-inline')?.addEventListener('click', () => {
     void onRefreshLocation()
+  })
+
+  const operatorSelect = root.querySelector<HTMLSelectElement>('#operator-filter')
+  operatorSelect?.addEventListener('change', () => {
+    onSelectOperator(operatorSelect.value)
+    root.querySelector<HTMLSelectElement>('#operator-filter')?.focus({ preventScroll: true })
   })
 
   const destinationSelect = root.querySelector<HTMLSelectElement>('#destination')
