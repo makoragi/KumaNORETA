@@ -186,8 +186,16 @@ h1 {
 }
 
 .operator-filter {
-  max-width: 360px;
   margin-top: 18px;
+}
+
+.operator-filter-heading {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-bottom: 6px;
+  font-size: 0.82rem;
+  font-weight: 700;
 }
 
 .quick-refresh-bar {
@@ -1261,6 +1269,40 @@ select optgroup {
   border-radius: 999px;
   background: var(--operator-color, var(--kumamoto-red));
   box-shadow: 0 0 0 2px rgb(255 255 255 / 72%);
+}
+
+.operator-filter-buttons {
+  gap: 6px;
+}
+
+.operator-filter-button {
+  min-height: 44px;
+  gap: 4px;
+  padding: 6px 5px;
+  font-size: 0.75rem;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.operator-filter-button .operator-legend-swatch {
+  width: 6px;
+  height: 6px;
+}
+
+.operator-filter-button[aria-pressed='true'] {
+  border-color: var(--operator-color-deep);
+  color: var(--operator-on-color);
+  background: color-mix(in srgb, var(--operator-color) 45%, var(--operator-color-deep));
+}
+
+.operator-filter-button[aria-pressed='true'] .operator-legend-swatch {
+  background: currentColor;
+  box-shadow: none;
+}
+
+.operator-filter-button:focus-visible {
+  outline: 2px solid var(--operator-color-deep);
+  outline-offset: 2px;
 }
 
 .candidate-map-legend span {

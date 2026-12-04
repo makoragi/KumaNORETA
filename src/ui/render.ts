@@ -705,14 +705,21 @@ export function renderApp(params: {
       ${
         operatorOptions.length > 1
           ? `
-            <div class="operator-filter">
-              <label for="operator-filter">バス会社で絞り込む</label>
-              <select class="status-select" id="operator-filter">
-                <option value="">すべてのバス会社</option>
+            <div class="operator-filter" role="group" aria-labelledby="operator-filter-label">
+              <div class="operator-filter-heading">
+                <span id="operator-filter-label">バス会社で絞り込む</span>
+                <span class="muted">${operatorFilter ? 'もう一度押すと解除' : '全社表示'}</span>
+              </div>
+              <div class="operator-legend operator-filter-buttons">
                 ${operatorOptions
-                  .map((operator) => `<option value="${operator.id}" ${operatorFilter === operator.id ? 'selected' : ''}>${operator.agencyName}</option>`)
+                  .map((operator) => `
+                    <button class="operator-legend-chip operator-filter-button" type="button"
+                      data-operator-id="${operator.id}" aria-pressed="${operatorFilter === operator.id}"
+                      style="${buildOperatorThemeVars(operator.id)}">
+                      <span class="operator-legend-swatch" aria-hidden="true"></span>${operator.agencyName}
+                    </button>`)
                   .join('')}
-              </select>
+              </div>
             </div>`
           : ''
       }
@@ -949,10 +956,14 @@ export function renderApp(params: {
     void onRefreshLocation()
   })
 
-  const operatorSelect = root.querySelector<HTMLSelectElement>('#operator-filter')
-  operatorSelect?.addEventListener('change', () => {
-    onSelectOperator(operatorSelect.value)
-    root.querySelector<HTMLSelectElement>('#operator-filter')?.focus({ preventScroll: true })
+  root.querySelectorAll<HTMLButtonElement>('.operator-filter-button').forEach((button) => {
+    button.addEventListener('click', () => {
+      const operatorId = button.dataset.operatorId
+      if (!operatorId) return
+
+      onSelectOperator(operatorFilter === operatorId ? '' : operatorId)
+      root.querySelector<HTMLButtonElement>(`[data-operator-id="${operatorId}"]`)?.focus({ preventScroll: true })
+    })
   })
 
   const destinationSelect = root.querySelector<HTMLSelectElement>('#destination')
